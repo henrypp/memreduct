@@ -1,0 +1,16 @@
+--- a/src/routine.c
++++ b/src/routine.c
+@@ -9214,8 +9214,11 @@
+ 			pagefile = pagefile->NextEntryOffset ? PTR_ADD_OFFSET (pagefile, pagefile->NextEntryOffset) : NULL;
+ 		}
+ 
+-		out_buffer->page_file.percent = (ULONG)PR_CALC_PERCENTOF (out_buffer->page_file.used_bytes, out_buffer->page_file.total_bytes);
+-		out_buffer->page_file.percent_f = PR_CALC_PERCENTOF (out_buffer->page_file.used_bytes, out_buffer->page_file.total_bytes);
++		if (out_buffer->page_file.total_bytes)
++		{
++			out_buffer->page_file.percent_f = PR_CALC_PERCENTOF (out_buffer->page_file.used_bytes, out_buffer->page_file.total_bytes);
++			out_buffer->page_file.percent = (ULONG)out_buffer->page_file.percent_f;
++		}
+ 	}
+ 
+ 	_r_mem_free (pagefiles);

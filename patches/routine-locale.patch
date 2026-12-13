@@ -1,0 +1,273 @@
+--- a/src/rapp.c
++++ b/src/rapp.c
+@@ -1643,45 +1643,165 @@
+ // Localization
+ //
+ 
++typedef struct _R_LOCALE_NAME
++{
++	LPCWSTR id;
++	LPCWSTR label;
++	LPCWSTR locale;
++	LPCWSTR alternate;
++} R_LOCALE_NAME;
++
++// Keep the ASCII section identifiers used by older language packs. Native
++// labels are also accepted as section names, but never saved for known languages.
++static const R_LOCALE_NAME locale_names_map[] = {
++	{L"Arabic", L"\u0627\u0644\u0631\u0628\u064A\u0629", L"ar"},
++	{L"Bulgarian", L"\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438", L"bg"},
++	{L"Catalan", L"Catal\u00E0", L"ca"},
++	{L"Chinese (Traditional)", L"\u4E2D\u6587\uFF08\u7E41\u9AD4\uFF09", L"zh-Hant", L"\u4E2D\u6587(\u7E41\u9AD4)"},
++	{L"Chinese (Simplified)", L"\u4E2D\u6587\uFF08\u7B80\u4F53\uFF09", L"zh", L"\u4E2D\u6587(\u7B80\u4F53)"},
++	{L"Czech", L"\u010Ce\u0161tina", L"cs"},
++	{L"Dutch", L"Nederlands", L"nl"},
++	{L"French", L"Fran\u00E7ais", L"fr"},
++	{L"German", L"Deutsch", L"de"},
++	{L"Hebrew", L"\u05E2\u05D1\u05E8\u05D9\u05EA", L"he"},
++	{L"Hungarian", L"Magyar", L"hu"},
++	{L"Indonesian", L"Bahasa Indonesia", L"id"},
++	{L"Italian", L"Italiano", L"it"},
++	{L"Japanese", L"\u65E5\u672C\u8A9E", L"ja", L"\u65E5\u672C\u8A9E "},
++	{L"Kazakh", L"\u049A\u0430\u0437\u0430\u049B\u0448\u0430", L"kk"},
++	{L"Korean", L"\uD55C\uAD6D\uC5B4", L"ko"},
++	{L"Persian", L"\u0641\u0627\u0631\u0633\u06CC", L"fa"},
++	{L"Polish", L"Polski", L"pl"},
++	{L"Portuguese (Brazil)", L"Portugu\u00EAs do Brasil", L"pt-BR"},
++	{L"Portuguese", L"Portugu\u00EAs", L"pt"},
++	{L"Romanian", L"Rom\u00E2n\u0103", L"ro"},
++	{L"Russian", L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", L"ru"},
++	{L"Serbian (Latin)", L"Srpski (latinica)", L"sr-Latn"},
++	{L"Serbian (Cyrillic)", L"\u0421\u0440\u043F\u0441\u043A\u0438 (\u045B\u0438\u0440\u0438\u043B\u0438\u0446\u0430)", L"sr"},
++	{L"Slovak", L"Sloven\u010Dina", L"sk"},
++	{L"Spanish", L"Espa\u00F1ol", L"es"},
++	{L"Swedish", L"Svenska", L"sv"},
++	{L"Turkish", L"T\u00FCrk\u00E7e", L"tr"},
++	{L"Ukrainian", L"\u0423\u043A\u0440\u0430\u0457\u043D\u0441\u044C\u043A\u0430", L"uk"},
++	{L"Vietnamese", L"Ti\u1EBFng Vi\u1EC7t", L"vi"},
++};
++
++static const R_LOCALE_NAME *_r_locale_findname (
++	_In_ LPCWSTR name
++)
++{
++	const R_LOCALE_NAME *entry;
++
++	for (ULONG i = 0; i < RTL_NUMBER_OF (locale_names_map); i++)
++	{
++		entry = &locale_names_map[i];
++
++		if (_wcsicmp (name, entry->id) == 0 || _wcsicmp (name, entry->label) == 0)
++			return entry;
++
++		if (entry->alternate && _wcsicmp (name, entry->alternate) == 0)
++			return entry;
++	}
++
++	return NULL;
++}
++
++static LPCWSTR _r_locale_getsavedid (
++	_In_ LPCWSTR name
++)
++{
++	static const LPCWSTR truncated_names[][2] = {
++		{L"\u4E2D\u6587\uFF08\u7B80", L"Chinese (Simplified)"},
++		{L"\u4E2D\u6587(\u7B80", L"Chinese (Simplified)"},
++		{L"\u4E2D\u6587\uFF08\u7E41", L"Chinese (Traditional)"},
++		{L"\u4E2D\u6587(\u7E41", L"Chinese (Traditional)"},
++		{L"\uD55C\uAD6D", L"Korean"},
++		{L"\u65E5\u672C", L"Japanese"},
++	};
++	const R_LOCALE_NAME *entry = _r_locale_findname (name);
++
++	if (entry)
++		return entry->id;
++
++	// Recover the unambiguous values truncated by older UTF-8 builds.
++	for (ULONG i = 0; i < RTL_NUMBER_OF (truncated_names); i++)
++	{
++		if (_wcsicmp (name, truncated_names[i][0]) == 0)
++			return truncated_names[i][1];
++	}
++
++	return name;
++}
++
++static LPCWSTR _r_locale_getsystemid ()
++{
++	WCHAR locale[LOCALE_NAME_MAX_LENGTH];
++	LCID lcid = MAKELCID (GetUserDefaultUILanguage (), SORT_DEFAULT);
++	SIZE_T length;
++
++	if (LCIDToLocaleName (lcid, locale, RTL_NUMBER_OF (locale), 0))
++	{
++		if (_wcsicmp (locale, L"zh-TW") == 0 || _wcsicmp (locale, L"zh-HK") == 0 || _wcsicmp (locale, L"zh-MO") == 0)
++			return L"Chinese (Traditional)";
++
++		for (ULONG i = 0; i < RTL_NUMBER_OF (locale_names_map); i++)
++		{
++			length = wcslen (locale_names_map[i].locale);
++
++			if (_wcsnicmp (locale, locale_names_map[i].locale, length) == 0 && (locale[length] == UNICODE_NULL || locale[length] == L'-'))
++				return locale_names_map[i].id;
++		}
++
++		if (_wcsnicmp (locale, L"en", 2) == 0 && (locale[2] == UNICODE_NULL || locale[2] == L'-'))
++			return APP_LANGUAGE_DEFAULT;
++	}
++
++	return _r_obj_getstringorempty (app_global.locale.default_name);
++}
++
+ VOID _r_locale_initialize ()
+ {
+ 	PR_HASHTABLE locale_table;
+ 	PR_STRING language_path;
+ 	PR_STRING language_name;
++	PR_STRING selected_name;
++	PR_STRING section_name;
+ 	PR_LIST locale_names;
++	const R_LOCALE_NAME *entry;
++	LPCWSTR language_id;
+ 
+ 	language_name = _r_config_getstring (L"Language", NULL);
+-
+-	if (language_name)
+-	{
+-		if (_r_str_isstartswith (&language_name->sr, &app_global.locale.resource_name->sr, TRUE))
+-		{
+-			_r_obj_swapreference (&app_global.locale.current_name, app_global.locale.resource_name);
+-		}
+-		else
+-		{
+-			_r_obj_swapreference (&app_global.locale.current_name, language_name);
+-		}
+-
+-		_r_obj_dereference (language_name);
+-	}
+-	else
+-	{
+-		_r_obj_swapreference (&app_global.locale.current_name, app_global.locale.default_name);
+-	}
+-
++	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid ();
+ 	language_path = _r_app_getlocalepath ();
+ 
+ 	locale_names = _r_obj_createlist (4, &_r_obj_dereference);
+ 
+ 	_r_parseini (language_path, &locale_table, locale_names);
+ 
++	selected_name = app_global.locale.resource_name;
++
++	for (ULONG_PTR i = 0; i < _r_obj_getlistsize (locale_names); i++)
++	{
++		section_name = _r_obj_getlistitem (locale_names, i);
++		entry = _r_locale_findname (section_name->buffer);
++
++		if (_wcsicmp (language_id, entry ? entry->id : section_name->buffer) == 0)
++		{
++			selected_name = section_name;
++			break;
++		}
++	}
++
+ 	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
+ 
++	_r_obj_swapreference (&app_global.locale.current_name, selected_name);
+ 	_r_obj_movereference (&app_global.locale.available_list, locale_names);
+ 	_r_obj_movereference (&app_global.locale.table, locale_table);
+ 
+ 	_r_queuedlock_releaseexclusive (&app_global.locale.lock);
++
++	if (language_name)
++		_r_obj_dereference (language_name);
+ }
+ 
+ VOID _r_locale_apply (
+@@ -1691,6 +1811,7 @@
+ )
+ {
+ 	PR_STRING locale_name;
++	const R_LOCALE_NAME *entry;
+ 	ULONG_PTR locale_index;
+ 	HWND hwindow;
+ 	INT item_id;
+@@ -1712,18 +1833,24 @@
+ 		locale_index = _r_combobox_getitemlparam (hwnd, ctrl_id, item_id);
+ 	}
+ 
+-	if (locale_index == SIZE_MAX)
+-	{
+-		_r_obj_swapreference (&app_global.locale.current_name, app_global.locale.resource_name);
+-	}
+-	else
+-	{
+-		locale_name = _r_obj_getlistitem (app_global.locale.available_list, locale_index);
+-
++	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
++
++	locale_name = (locale_index == SIZE_MAX) ? app_global.locale.resource_name : _r_obj_getlistitem (app_global.locale.available_list, locale_index);
++
++	if (locale_name)
++	{
++		_r_obj_reference (locale_name);
+ 		_r_obj_swapreference (&app_global.locale.current_name, locale_name);
+ 	}
+ 
+-	_r_config_setstring (L"Language", _r_obj_getstring (app_global.locale.current_name));
++	_r_queuedlock_releaseexclusive (&app_global.locale.lock);
++
++	if (!locale_name)
++		return;
++
++	entry = _r_locale_findname (locale_name->buffer);
++	_r_config_setstring (L"Language", entry ? entry->id : locale_name->buffer);
++	_r_obj_dereference (locale_name);
+ 
+ 	// refresh main window
+ 	hwindow = _r_app_gethwnd ();
+@@ -1749,6 +1876,8 @@
+ )
+ {
+ 	PR_STRING locale_name;
++	const R_LOCALE_NAME *entry;
++	LPCWSTR label;
+ 	HMENU hsubmenu = NULL;
+ 	ULONG_PTR locale_count;
+ 	UINT index;
+@@ -1809,20 +1938,22 @@
+ 		if (!locale_name)
+ 			continue;
+ 
++		entry = _r_locale_findname (locale_name->buffer);
++		label = entry ? entry->label : locale_name->buffer;
+ 		is_current = (!_r_obj_isstringempty (app_global.locale.current_name) && (_r_str_isequal (&app_global.locale.current_name->sr, &locale_name->sr, TRUE)));
+ 
+ 		if (is_menu)
+ 		{
+ 			menu_index = menu_id + (INT)(INT_PTR)i + 2;
+ 
+-			_r_menu_additem (hsubmenu, menu_index, locale_name->buffer);
++			_r_menu_additem (hsubmenu, menu_index, (LPWSTR)label);
+ 
+ 			if (is_current)
+ 				_r_menu_checkitem (hsubmenu, menu_id, menu_id + (INT)(INT_PTR)locale_count + 1, MF_BYCOMMAND, menu_index);
+ 		}
+ 		else
+ 		{
+-			_r_combobox_insertitem (hwnd, ctrl_id, index, locale_name->buffer, i);
++			_r_combobox_insertitem (hwnd, ctrl_id, index, label, i);
+ 
+ 			if (is_current)
+ 				_r_combobox_setcurrentitem (hwnd, ctrl_id, index);
+@@ -1958,6 +2089,9 @@
+ 
+ 	// HACK!!! Use "Russian" section and default timestamp key (000) for compatibility with old releases...
+ 	length = GetPrivateProfileStringW (L"Russian", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path->buffer);
++
++	if (!length)
++		length = GetPrivateProfileStringW (L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path->buffer);
+ 
+ 	if (!length)
+ 		return 0;
