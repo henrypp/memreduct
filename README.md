@@ -38,7 +38,7 @@ Run `memreduct.exe -clean -quiet` to clean the default memory regions, or
 operating system. Run the command from an elevated process or scheduled task.
 Quiet mode does not request elevation or show result dialogs or notifications.
 It returns `0` on success or a Windows error code on failure (for example,
-`740` if elevation is required).
+`740` if elevation is required, or `170` if another instance is already cleaning).
 
 ### Automatic cleanup
 
@@ -47,7 +47,8 @@ of Mem Reduct started or last completed a cleanup. Sleep and hibernation pause t
 restarting Mem Reduct starts a new interval. **Clean when above…** is a
 separate trigger based on physical-memory usage. If usage stays above the
 threshold, it waits at least 30 seconds after the last cleanup before retrying.
-Typed changes to the threshold apply when you press Enter or leave the field.
+Typed changes to the threshold or interval apply when you press Enter or leave
+the field.
 
 The **Pagefile** group reports actual paging-file use. **Committed memory**
 shows system-wide committed bytes and the commit limit. It is a read-only
@@ -58,12 +59,18 @@ statistic; the usage-based automatic cleanup threshold still uses physical RAM.
 Install Visual Studio 2026 or its Build Tools with **Desktop development with
 C++**. Place the public [Routine SDK at `f768aea`](https://github.com/henrypp/routine/tree/f768aeaaf69b63819fe0500ed64f456b60ba02f7)
 in a sibling directory named `routine`. From this repository, run
-`git -C ../routine apply --ignore-space-change ../memreduct/patches/routine-locale.patch ../memreduct/patches/routine-pagefile.patch`
+`git -C ../routine apply --ignore-space-change ../memreduct/patches/routine-locale.patch ../memreduct/patches/routine-pagefile.patch ../memreduct/patches/routine-review-fixes.patch`
 (adjust `../memreduct` if your checkout has a different name).
 From a Developer Command Prompt, run
 `msbuild memreduct.sln /p:Configuration=Release /p:Platform=x64`.
 The executable is written to `bin\64\memreduct.exe`. Place `bin\memreduct.lng`
 next to the executable to enable translations.
+
+### Updates
+
+The update checker opens the official GitHub release page for application
+updates. It does not execute downloaded installers. Language pack updates
+are applied after restarting Mem Reduct.
 
 ### Donate:
 - [Bitcoin](https://www.blockchain.com/btc/address/1LrRTXPsvHcQWCNZotA9RcwjsGcRghG96c) (BTC)

@@ -1,0 +1,749 @@
+diff --git a/src/rapp.c b/src/rapp.c
+index 8cee4a8..f5aa7ff 100644
+--- a/src/rapp.c
++++ b/src/rapp.c
+@@ -958,10 +958,9 @@ VOID _r_config_initialize ()
+ 
+ 	path = _r_app_getconfigpath ();
+ 
+-	_r_parseini (path, &config_table, NULL);
+-
+-	_r_queuedlock_acquireexclusive (&app_global.config.lock);
+-	_r_obj_movereference (&app_global.config.table, config_table);
++	_r_queuedlock_acquireexclusive (&app_global.config.lock);
++	_r_parseini (path, &config_table, NULL);
++	_r_obj_movereference (&app_global.config.table, config_table);
+ 	_r_queuedlock_releaseexclusive (&app_global.config.lock);
+ }
+ 
+@@ -1300,8 +1299,8 @@ PR_STRING _r_config_getstring_ex (
+ {
+ 	static R_INITONCE init_once = PR_INITONCE_INIT;
+ 
+-	PR_OBJECT_POINTER object_ptr;
+-	PR_STRING section_string;
++	PR_OBJECT_POINTER object_ptr;
++	PR_STRING section_string, result;
+ 	ULONG hash_code;
+ 
+ 	if (_r_initonce_begin (&init_once))
+@@ -1343,27 +1342,16 @@ PR_STRING _r_config_getstring_ex (
+ 	if (!hash_code)
+ 		return NULL;
+ 
+-	_r_queuedlock_acquireshared (&app_global.config.lock);
+-	object_ptr = _r_obj_findhashtable (app_global.config.table, hash_code);
+-	_r_queuedlock_releaseshared (&app_global.config.lock);
+-
+-	if (!object_ptr)
+-	{
+-		_r_queuedlock_acquireexclusive (&app_global.config.lock);
+-		object_ptr = _r_obj_addhashtablepointer (app_global.config.table, hash_code, NULL);
+-		_r_queuedlock_releaseexclusive (&app_global.config.lock);
+-	}
+-
+-	if (!object_ptr)
+-		return NULL;
+-
+-	if (!object_ptr->object_body)
+-	{
+-		if (!_r_str_isempty (def_value))
+-			_r_obj_movereference (&object_ptr->object_body, _r_obj_createstring (def_value));
+-	}
+-
+-	return _r_obj_referencesafe (object_ptr->object_body);
++	_r_queuedlock_acquireshared (&app_global.config.lock);
++	object_ptr = _r_obj_findhashtable (app_global.config.table, hash_code);
++
++	result = object_ptr ? _r_obj_referencesafe (object_ptr->object_body) : NULL;
++	_r_queuedlock_releaseshared (&app_global.config.lock);
++
++	if (!result && !_r_str_isempty (def_value))
++		result = _r_obj_createstring (def_value);
++
++	return result;
+ }
+ 
+ VOID _r_config_setboolean (
+@@ -1611,32 +1599,23 @@ VOID _r_config_setstring_ex (
+ 	if (!hash_code)
+ 		return;
+ 
+-	_r_queuedlock_acquireshared (&app_global.config.lock);
+-	object_ptr = _r_obj_findhashtable (app_global.config.table, hash_code);
+-	_r_queuedlock_releaseshared (&app_global.config.lock);
+-
+-	if (!object_ptr)
+-	{
+-		_r_queuedlock_acquireexclusive (&app_global.config.lock);
+-		object_ptr = _r_obj_addhashtablepointer (app_global.config.table, hash_code, NULL);
+-		_r_queuedlock_releaseexclusive (&app_global.config.lock);
+-	}
+-
+-	if (!object_ptr)
+-		return;
+-
+-	if (value)
+-	{
+-		_r_obj_movereference (&object_ptr->object_body, _r_obj_createstring (value));
+-	}
+-	else
+-	{
+-		_r_obj_clearreference (&object_ptr->object_body);
+-	}
+-
+-	path = _r_app_getconfigpath ();
+-
+-	WritePrivateProfileStringW (section_string, key_name, _r_obj_getstring (object_ptr->object_body), path->buffer);
++	path = _r_app_getconfigpath ();
++
++	_r_queuedlock_acquireexclusive (&app_global.config.lock);
++	object_ptr = _r_obj_findhashtable (app_global.config.table, hash_code);
++
++	if (!object_ptr)
++		object_ptr = _r_obj_addhashtablepointer (app_global.config.table, hash_code, NULL);
++
++	if (object_ptr && WritePrivateProfileStringW (section_string, key_name, value, path->buffer))
++	{
++		if (value)
++			_r_obj_movereference (&object_ptr->object_body, _r_obj_createstring (value));
++		else
++			_r_obj_clearreference (&object_ptr->object_body);
++	}
++
++	_r_queuedlock_releaseexclusive (&app_global.config.lock);
+ }
+ 
+ //
+@@ -1772,17 +1751,28 @@ VOID _r_locale_initialize ()
+ 
+ 	language_name = _r_config_getstring (L"Language", NULL);
+ 	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid ();
+-	language_path = _r_app_getlocalepath ();
++	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
+ 
+-	locale_names = _r_obj_createlist (4, &_r_obj_dereference);
++	// Callers borrow translation strings. Keep the loaded pack alive until exit.
++	if (!app_global.locale.available_list)
++	{
++		language_path = _r_app_getlocalepath ();
++		locale_names = _r_obj_createlist (4, &_r_obj_dereference);
++		_r_parseini (language_path, &locale_table, locale_names);
+ 
+-	_r_parseini (language_path, &locale_table, locale_names);
++		_r_obj_movereference (&app_global.locale.available_list, locale_names);
++		_r_obj_movereference (&app_global.locale.table, locale_table);
++	}
+ 
++	locale_names = app_global.locale.available_list;
+ 	selected_name = app_global.locale.resource_name;
+ 
+ 	for (ULONG_PTR i = 0; i < _r_obj_getlistsize (locale_names); i++)
+ 	{
+ 		section_name = _r_obj_getlistitem (locale_names, i);
++		if (!section_name)
++			continue;
++
+ 		entry = _r_locale_findname (section_name->buffer);
+ 
+ 		if (_wcsicmp (language_id, entry ? entry->id : section_name->buffer) == 0)
+@@ -1792,11 +1782,7 @@ VOID _r_locale_initialize ()
+ 		}
+ 	}
+ 
+-	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
+-
+ 	_r_obj_swapreference (&app_global.locale.current_name, selected_name);
+-	_r_obj_movereference (&app_global.locale.available_list, locale_names);
+-	_r_obj_movereference (&app_global.locale.table, locale_table);
+ 
+ 	_r_queuedlock_releaseexclusive (&app_global.locale.lock);
+ 
+@@ -1983,80 +1969,67 @@ ULONG_PTR _r_locale_getcount ()
+ }
+ 
+ _Ret_maybenull_
+-PR_STRING _r_locale_getstring_ex (
++PR_STRING _r_locale_getstring_ex (
+ 	_In_ ULONG uid
+ )
+ {
+ 	static R_INITONCE init_once = PR_INITONCE_INIT;
+ 
+-	PR_STRING hash_string = NULL;
+-	PR_STRING value_string;
+-	ULONG hash_code;
+-	NTSTATUS status;
++	PR_STRING hash_string;
++	PR_STRING loaded_string;
++	PR_STRING value_string = NULL;
++	ULONG fallback_hash = 0;
++	NTSTATUS status;
+ 
+ 	if (_r_initonce_begin (&init_once))
+ 	{
+-		if (_r_obj_isempty (app_global.locale.table))
+-			_r_locale_initialize ();
+-
+-		_r_initonce_end (&init_once);
+-	}
+-
+-	if (!app_global.locale.table)
+-		return NULL;
+-
+-	if (app_global.locale.current_name)
+-	{
+-		hash_string = _r_format_string (L"%s\\%03d", app_global.locale.current_name->buffer, uid);
+-
+-		hash_code = _r_str_gethash2 (&hash_string->sr, TRUE);
+-
+-		_r_queuedlock_acquireshared (&app_global.locale.lock);
+-
+-		value_string = _r_obj_findhashtablepointer (app_global.locale.table, hash_code);
+-
+-		_r_queuedlock_releaseshared (&app_global.locale.lock);
+-	}
+-	else
+-	{
+-		value_string = NULL;
+-	}
+-
+-	if (!value_string)
+-	{
+-		if (app_global.locale.resource_name)
+-		{
+-			hash_string = _r_format_string (L"%s\\%03d", app_global.locale.resource_name->buffer, uid);
+-
+-			hash_code = _r_str_gethash2 (&hash_string->sr, TRUE);
+-
+-			_r_queuedlock_acquireshared (&app_global.locale.lock);
+-
+-			value_string = _r_obj_findhashtablepointer (app_global.locale.table, hash_code);
+-
+-			_r_queuedlock_releaseshared (&app_global.locale.lock);
+-
+-			if (!value_string)
+-			{
+-				status = _r_res_loadstring (_r_sys_getimagebase (), uid, &value_string);
+-
+-				if (NT_SUCCESS (status))
+-				{
+-					_r_queuedlock_acquireexclusive (&app_global.locale.lock);
+-
+-					_r_obj_addhashtablepointer (app_global.locale.table, hash_code, _r_obj_reference (value_string));
+-
+-					_r_queuedlock_releaseexclusive (&app_global.locale.lock);
+-				}
+-			}
+-		}
+-	}
+-
+-	if (hash_string)
+-		_r_obj_dereference (hash_string);
+-
+-	return value_string;
+-}
++		_r_locale_getcount ();
++		_r_initonce_end (&init_once);
++	}
++
++	_r_queuedlock_acquireshared (&app_global.locale.lock);
++
++	if (app_global.locale.current_name)
++	{
++		hash_string = _r_format_string (L"%s\\%03d", app_global.locale.current_name->buffer, uid);
++		value_string = _r_obj_findhashtablepointer (app_global.locale.table, _r_str_gethash2 (&hash_string->sr, TRUE));
++		_r_obj_dereference (hash_string);
++	}
++
++	if (!value_string && app_global.locale.resource_name)
++	{
++		hash_string = _r_format_string (L"%s\\%03d", app_global.locale.resource_name->buffer, uid);
++		fallback_hash = _r_str_gethash2 (&hash_string->sr, TRUE);
++		_r_obj_dereference (hash_string);
++		value_string = _r_obj_findhashtablepointer (app_global.locale.table, fallback_hash);
++	}
++
++	_r_queuedlock_releaseshared (&app_global.locale.lock);
++
++	if (value_string || !fallback_hash)
++		return value_string;
++
++	status = _r_res_loadstring (_r_sys_getimagebase (), uid, &loaded_string);
++
++	if (!NT_SUCCESS (status))
++		return NULL;
++
++	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
++	value_string = _r_obj_findhashtablepointer (app_global.locale.table, fallback_hash);
++
++	if (value_string)
++	{
++		_r_obj_dereference (loaded_string);
++	}
++	else
++	{
++		_r_obj_addhashtablepointer (app_global.locale.table, fallback_hash, _r_obj_reference (loaded_string));
++		value_string = loaded_string;
++	}
++
++	_r_queuedlock_releaseexclusive (&app_global.locale.lock);
++	return value_string;
++}
+ 
+ // TODO: in theory this is not good, so redesign it in future.
+ LPWSTR _r_locale_getstring (
+@@ -2078,29 +2051,33 @@ LPWSTR _r_locale_getstring (
+ 	return result;
+ }
+ 
+-LONG64 _r_locale_getversion ()
+-{
+-	WCHAR timestamp_string[64];
+-	R_STRINGREF string;
+-	PR_STRING path;
+-	ULONG length;
+-
+-	path = _r_app_getlocalepath ();
+-
+-	// HACK!!! Use "Russian" section and default timestamp key (000) for compatibility with old releases...
+-	length = GetPrivateProfileStringW (L"Russian", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path->buffer);
++static LONG64 _r_locale_readversion (
++	_In_ LPCWSTR path
++)
++{
++	WCHAR timestamp_string[64];
++	R_STRINGREF string;
++	ULONG length;
++
++	// HACK!!! Use "Russian" section and default timestamp key (000) for compatibility with old releases...
++	length = GetPrivateProfileStringW (L"Russian", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
+ 
+ 	if (!length)
+-		length = GetPrivateProfileStringW (L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path->buffer);
++		length = GetPrivateProfileStringW (L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
+ 
+ 	if (!length)
+ 		return 0;
+ 
+ 	_r_obj_initializestringref_ex (&string, timestamp_string, length * sizeof (WCHAR));
+ 
+-	return _r_str_tolong64 (&string);
+-}
+-
++	return _r_str_tolong64 (&string);
++}
++
++LONG64 _r_locale_getversion ()
++{
++	return _r_locale_readversion (_r_app_getlocalepath ()->buffer);
++}
++
+ //
+ // Autorun (optional feature)
+ //
+@@ -2217,16 +2194,64 @@ BOOLEAN NTAPI _r_update_downloadcallback (
+ 	return TRUE;
+ }
+ 
+-NTSTATUS _r_update_downloadupdate (
++static NTSTATUS _r_update_replacefile (
++	_In_ PR_UPDATE_COMPONENT component
++)
++{
++	PR_STRING directory;
++	WCHAR staged_path[MAX_PATH];
++	LONG64 expected_version;
++	NTSTATUS status = STATUS_SUCCESS;
++
++	expected_version = _r_str_tolong64 (&component->new_version->sr);
++
++	if (expected_version <= 0)
++		return STATUS_INVALID_PARAMETER;
++
++	directory = _r_path_getbasedirectory (&component->target_path->sr);
++
++	if (!directory)
++		return STATUS_OBJECT_PATH_INVALID;
++
++	if (!GetTempFileNameW (directory->buffer, L"mru", 0, staged_path))
++		status = _r_sys_doserrortontstatus (GetLastError ());
++
++	_r_obj_dereference (directory);
++
++	if (!NT_SUCCESS (status))
++		return status;
++
++	// Stage on the destination volume so that replacement is a single rename.
++	if (!CopyFileW (component->cache_path->buffer, staged_path, FALSE))
++		status = _r_sys_doserrortontstatus (GetLastError ());
++	else if (_r_locale_readversion (staged_path) != expected_version)
++		status = STATUS_INVALID_IMAGE_FORMAT;
++	else if (!MoveFileExW (staged_path, component->target_path->buffer, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
++		status = _r_sys_doserrortontstatus (GetLastError ());
++
++	if (!NT_SUCCESS (status))
++		DeleteFileW (staged_path);
++
++	return status;
++}
++
++NTSTATUS _r_update_downloadupdate (
+ 	_In_ PR_UPDATE_INFO update_info,
+ 	_Inout_ PR_UPDATE_COMPONENT update_component
+ )
+ {
+ 	R_DOWNLOAD_INFO download_info;
+ 	PR_STRING path;
+-	HANDLE hfile;
+-	NTSTATUS status;
+-
++	HANDLE hfile;
++	NTSTATUS status;
++
++	if (!(update_component->flags & PR_UPDATE_FLAG_FILE))
++		return STATUS_NOT_SUPPORTED;
++
++	if (!update_component->url || !update_component->new_version ||
++		_wcsicmp (update_component->url->buffer, L"https://raw.githubusercontent.com/henrypp/" APP_NAME_SHORT L"/master/bin/" APP_NAME_SHORT L".lng") != 0)
++		return STATUS_ACCESS_DENIED;
++
+ 	path = _r_app_getcachedirectory (TRUE);
+ 
+ 	status = _r_fs_createfile (
+@@ -2248,38 +2273,26 @@ NTSTATUS _r_update_downloadupdate (
+ 
+ 	status = _r_inet_begindownload (update_info->hsession, &update_component->url->sr, &download_info);
+ 
+-	NtClose (hfile); // required!
+-
+-	if (status != STATUS_SUCCESS)
+-		return status;
+-
+-	if (update_component->flags & PR_UPDATE_FLAG_FILE)
+-	{
+-		// copy required files
+-		if (_r_fs_exists (&update_component->target_path->sr))
+-			_r_fs_deletefile (&update_component->target_path->sr, NULL);
+-
+-		// move target files
+-		status = _r_fs_movefile (&update_component->cache_path->sr, &update_component->target_path->sr, FALSE);
+-
+-		if (!NT_SUCCESS (status))
+-			_r_fs_copyfile (&update_component->cache_path->sr, &update_component->target_path->sr, FALSE);
+-
+-		// remove if it exists
+-		if (_r_fs_exists (&update_component->cache_path->sr))
+-			_r_fs_deletefile (&update_component->cache_path->sr, NULL);
+-
+-		update_component->flags &= ~PR_UPDATE_FLAG_AVAILABLE;
++	NtClose (hfile); // required!
++
++	if (status == STATUS_SUCCESS)
++		status = _r_update_replacefile (update_component);
++
++	if (status == STATUS_SUCCESS)
++	{
++		update_component->flags &= ~PR_UPDATE_FLAG_AVAILABLE;
+ 
+ 		_r_obj_movereference (&update_component->current_version, update_component->new_version);
+ 
+-		update_component->new_version = NULL;
+-	}
+-
++		update_component->new_version = NULL;
++	}
++
++	_r_fs_deletefile (&update_component->cache_path->sr, NULL);
++
+ 	// remove cache directory if it is empty
+ 	_r_fs_deletedirectory (&path->sr, FALSE);
+ 
+-	return STATUS_SUCCESS;
++	return status;
+ }
+ 
+ NTSTATUS NTAPI _r_update_downloadthread (
+@@ -2291,8 +2304,7 @@ NTSTATUS NTAPI _r_update_downloadthread (
+ 	PR_UPDATE_INFO update_info;
+ 	LPCWSTR str_content;
+ 	LPCWSTR main_icon = NULL;
+-	ULONG update_flags = 0;
+-	ULONG status = STATUS_SUCCESS;
++	ULONG status = STATUS_SUCCESS;
+ 
+ 	update_info = arglist;
+ 
+@@ -2308,37 +2320,13 @@ NTSTATUS NTAPI _r_update_downloadthread (
+ 		if (status != STATUS_SUCCESS)
+ 			break;
+ 
+-		update_flags |= update_component->flags;
+-	}
++	}
+ 
+ 	// set result text and navigate taskdialog
+ 	if (status == STATUS_SUCCESS)
+ 	{
+-		if (update_flags & PR_UPDATE_FLAG_FILE)
+-			_r_update_applyconfig ();
+-
+-		if (update_flags & PR_UPDATE_FLAG_INSTALLER)
+-		{
+-#if defined(IDS_UPDATE_INSTALL)
+-			str_content = _r_locale_getstring (IDS_UPDATE_INSTALL);
+-#else
+-			str_content = L"Update available. Do you want to install it now?";
+-#pragma PR_PRINT_WARNING_UNDEFINED(IDS_UPDATE_INSTALL)
+-#endif // IDS_UPDATE_INSTALL
+-
+-			buttons = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON;
+-		}
+-		else
+-		{
+-#if defined(IDS_UPDATE_DONE)
+-			str_content = _r_locale_getstring (IDS_UPDATE_DONE);
+-#else
+-			str_content = L"Downloading update finished.";
+-#pragma PR_PRINT_WARNING_UNDEFINED(IDS_UPDATE_DONE)
+-#endif // IDS_UPDATE_DONE
+-
+-			buttons = TDCBF_CLOSE_BUTTON;
+-		}
++		str_content = L"Language pack updated. Restart the application to use it.";
++		buttons = TDCBF_CLOSE_BUTTON;
+ 	}
+ 	else
+ 	{
+@@ -2408,11 +2396,12 @@ NTSTATUS NTAPI _r_update_checkthread (
+ 
+ 	if (string_table)
+ 	{
+-		for (ULONG_PTR i = 0; i < _r_obj_getarraysize (update_info->components); i++)
+-		{
+-			update_component = _r_obj_getarrayitem (update_info->components, i);
+-
+-			hash_code = _r_str_gethash2 (&update_component->short_name->sr, TRUE);
++		for (ULONG_PTR i = 0; i < _r_obj_getarraysize (update_info->components); i++)
++		{
++			update_component = _r_obj_getarrayitem (update_info->components, i);
++			update_component->flags &= ~PR_UPDATE_FLAG_AVAILABLE;
++
++			hash_code = _r_str_gethash2 (&update_component->short_name->sr, TRUE);
+ 			string = _r_obj_findhashtablepointer (string_table, hash_code);
+ 
+ 			_r_obj_movereference (&string_value, string);
+@@ -2470,10 +2459,7 @@ NTSTATUS NTAPI _r_update_checkthread (
+ 		_r_obj_dereference (string_table);
+ 	}
+ 
+-	if (downloads_count)
+-		_r_update_applyconfig ();
+-
+-	if (update_info->flags)
++	if (update_info->flags)
+ 	{
+ 		_r_obj_initializestringref (&sr, str_updates);
+ 
+@@ -2484,8 +2470,11 @@ NTSTATUS NTAPI _r_update_checkthread (
+ #else
+ 		str_content = L"Update available. Download and install now?";
+ #pragma PR_PRINT_WARNING_UNDEFINED(IDS_UPDATE_YES)
+-#endif // IDS_UPDATE_YES
+-
++#endif // IDS_UPDATE_YES
++
++		if (update_info->flags & PR_UPDATE_FLAG_INSTALLER)
++			str_content = L"An application update is available. Open the official releases page?";
++
+ 		_r_update_navigate (update_info, TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, 0, str_content, NULL, sr.buffer, 0, ET_WINDOWS);
+ 	}
+ 	else
+@@ -2506,7 +2495,7 @@ NTSTATUS NTAPI _r_update_checkthread (
+ 				if (downloads_count)
+ 				{
+ #if defined(IDS_UPDATE_DONE)
+-					str_content = _r_locale_getstring (IDS_UPDATE_DONE);
++					str_content = L"Language pack updated. Restart the application to use it.";
+ #else
+ 					str_content = L"Downloading update finished.";
+ #pragma PR_PRINT_WARNING_UNDEFINED(IDS_UPDATE_DONE)
+@@ -2681,12 +2670,17 @@ HRESULT CALLBACK _r_update_pagecallback (
+ 
+ 		case TDN_BUTTON_CLICKED:
+ 		{
+-			PR_UPDATE_COMPONENT update_component;
+-			LPCWSTR str_content;
++			LPCWSTR str_content;
+ 			NTSTATUS status;
+ 
+-			if (wparam == IDYES)
+-			{
++			if (wparam == IDYES)
++			{
++				if (update_info->flags & PR_UPDATE_FLAG_INSTALLER)
++				{
++					_r_shell_opendefault (L"https://github.com/henrypp/" APP_NAME_SHORT L"/releases/latest");
++					return S_OK;
++				}
++
+ 				status = _r_sys_createthread (&update_info->hthread, NtCurrentProcess (), &_r_update_downloadthread, update_info, NULL, L"UpdateThread");
+ 
+ 				if (NT_SUCCESS (status))
+@@ -2714,17 +2708,7 @@ HRESULT CALLBACK _r_update_pagecallback (
+ 					_r_show_errormessage (hwnd, L"Could not create thread!", status, NULL, ET_NATIVE);
+ 				}
+ 			}
+-			else if (wparam == IDOK)
+-			{
+-				for (ULONG_PTR i = 0; i < _r_obj_getarraysize (update_info->components); i++)
+-				{
+-					update_component = _r_obj_getarrayitem (update_info->components, i);
+-
+-					if (update_component->flags & (PR_UPDATE_FLAG_INSTALLER | PR_UPDATE_FLAG_AVAILABLE))
+-						_r_update_install (hwnd, update_component);
+-				}
+-			}
+-			else if (wparam == IDCANCEL)
++			else if (wparam == IDCANCEL)
+ 			{
+ 				if (update_info->hthread)
+ 				{
+@@ -2928,45 +2912,6 @@ VOID _r_update_addcomponent (
+ 	_r_obj_addarrayitem (app_global.update.info.components, &update_component, NULL);
+ }
+ 
+-VOID _r_update_applyconfig ()
+-{
+-	HWND hwnd;
+-
+-	_r_config_initialize (); // reload config
+-	_r_locale_initialize (); // reload locale
+-
+-	hwnd = _r_app_gethwnd ();
+-
+-	if (!hwnd)
+-		return;
+-
+-	_r_wnd_sendmessage (hwnd, 0, RM_CONFIG_UPDATE, 0, 0);
+-	_r_wnd_sendmessage (hwnd, 0, RM_INITIALIZE, 0, 0);
+-
+-	_r_wnd_sendmessage (hwnd, 0, RM_LOCALIZE, 0, 0);
+-}
+-
+-VOID _r_update_install (
+-	_In_opt_ HWND hwnd,
+-	_In_ PR_UPDATE_COMPONENT update_component
+-)
+-{
+-	PR_STRING cmd_string;
+-	NTSTATUS status;
+-
+-	if (!_r_fs_exists (&update_component->cache_path->sr))
+-		return;
+-
+-	cmd_string = _r_format_string (L"\"%s\" /u /S /D=%s", update_component->cache_path->buffer, update_component->target_path->buffer);
+-
+-	status = _r_sys_runasadmin (update_component->cache_path->buffer, cmd_string->buffer, NULL);
+-
+-	if (status != STATUS_SUCCESS)
+-		_r_show_errormessage (hwnd, L"Could not install update!", status, update_component->cache_path->buffer, ET_NATIVE);
+-
+-	_r_obj_dereference (cmd_string);
+-}
+-
+ //
+ // Logging
+ //
+diff --git a/src/rapp.h b/src/rapp.h
+index 08b9548..9539b59 100644
+--- a/src/rapp.h
++++ b/src/rapp.h
+@@ -515,13 +515,6 @@ VOID _r_update_addcomponent (
+ 	_In_ BOOLEAN is_installer
+ );
+ 
+-VOID _r_update_applyconfig ();
+-
+-VOID _r_update_install (
+-	_In_opt_ HWND hwnd,
+-	_In_ PR_UPDATE_COMPONENT update_component
+-);
+-
+ //
+ // Logging
+ //
+diff --git a/src/routine.c b/src/routine.c
+index 74955a2..5da5864 100644
+--- a/src/routine.c
++++ b/src/routine.c
+@@ -14182,9 +14182,7 @@ ULONG _r_inet_openurl (
+ 	{
+ 		status = NtLastError ();
+ 
+-		_r_inet_close (hconnect);
+-
+-		goto CleanupExit;
++		goto CleanupExit;
+ 	}
+ 
+ 	// disable "keep-alive" feature (win7+)
+@@ -14209,14 +14207,7 @@ ULONG _r_inet_openurl (
+ 				if (!is_valid)
+ 					break;
+ 			}
+-			else if (status == ERROR_WINHTTP_SECURE_FAILURE)
+-			{
+-				is_valid = WinHttpSetOption (hrequest, WINHTTP_OPTION_SECURITY_FLAGS, &(ULONG){SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE}, sizeof (ULONG));
+-
+-				if (!is_valid)
+-					break;
+-			}
+-			else
++			else
+ 			{
+ 				// ERROR_WINHTTP_NAME_NOT_RESOLVED
+ 				// ERROR_NOT_ENOUGH_MEMORY
+@@ -14244,8 +14235,12 @@ ULONG _r_inet_openurl (
+ 
+ 				status = ERROR_SUCCESS;
+ 
+-				goto CleanupExit;
+-			}
++				goto CleanupExit;
++			}
++
++			status = NtLastError ();
++			if (status != ERROR_WINHTTP_RESEND_REQUEST)
++				break;
+ 		}
+ 	}
+ 	while (--attempts);
+@@ -14411,9 +14406,24 @@ NTSTATUS _r_inet_begindownload (
+ 	allocated_length = PR_SIZE_BUFFER;
+ 	content_bytes = _r_obj_createbyte_ex (NULL, allocated_length);
+ 
+-	while (_r_inet_readrequest (hrequest, content_bytes->buffer, allocated_length, &readed_length, &total_readed))
+-	{
+-		_r_sys_setthreadexecutionstate (ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED | ES_CONTINUOUS);
++	for (;;)
++	{
++		if (!WinHttpReadData (hrequest, content_bytes->buffer, allocated_length, &readed_length))
++		{
++			status = NtLastError ();
++			break;
++		}
++
++		if (!readed_length)
++		{
++			if (!total_readed)
++				status = STATUS_END_OF_FILE;
++
++			break;
++		}
++
++		total_readed += readed_length;
++		_r_sys_setthreadexecutionstate (ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED | ES_CONTINUOUS);
+ 
+ 		_r_obj_setbytelength_ex (content_bytes, readed_length, allocated_length);
+ 

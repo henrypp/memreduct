@@ -26,6 +26,7 @@ static BOOLEAN cleanup_confirming;
 static BOOLEAN cleanup_exit_pending;
 static ULONGLONG interval_start;
 static BOOLEAN interval_clock_ready;
+static ULONGLONG threshold_retry_at;
 static ULONG quiet_clean_mask;
 static INT cmdline_exit_code = ERROR_APP_INIT_FAILURE;
 
@@ -40,8 +41,8 @@ INT WINAPIV compare_numbers (
 {
 	ULONG val1, val2;
 
-	val1 = PtrToUlong (ptr1);
-	val2 = PtrToUlong (ptr2);
+	val1 = *(const ULONG *)ptr1;
+	val2 = *(const ULONG *)ptr2;
 
 	if (val1 < val2)
 		return -1;
@@ -52,10 +53,11 @@ INT WINAPIV compare_numbers (
 	return 0;
 }
 
-VOID _app_generate_array (
+ULONG _app_generate_array (
 	_Out_ _Writable_elements_ (count) PULONG integers,
 	_In_ ULONG_PTR count,
 	_In_ ULONG value,
+	_In_ ULONG min_value,
 	_In_ ULONG max_value
 )
 {
@@ -72,26 +74,25 @@ VOID _app_generate_array (
 		_r_obj_addhashtableitem (hashtable, index * 10, NULL);
 	}
 
-	for (index = (value > 2) ? (value - 2) : 1; index <= (value + 2); index++)
+	for (index = (value > 2) ? max (min_value, value - 2) : min_value; index <= min (max_value, value + 2); index++)
 	{
-		if (index >= 5)
-			_r_obj_addhashtableitem (hashtable, index, NULL);
+		_r_obj_addhashtableitem (hashtable, index, NULL);
 	}
 
 	index = 0;
 
 	while (_r_obj_enumhashtable (hashtable, NULL, &hash_code, &enum_key))
 	{
-		if (hash_code <= max_value)
-			integers[index] = (ULONG)hash_code;
-
-		if (++index >= count)
+		if (index >= count)
 			break;
+
+		integers[index++] = (ULONG)hash_code;
 	}
 
-	qsort_s (integers, count, sizeof (ULONG), &compare_numbers, NULL);
+	qsort_s (integers, index, sizeof (ULONG), &compare_numbers, NULL);
 
 	_r_obj_dereference (hashtable);
+	return index;
 }
 
 VOID _app_generate_menu (
@@ -101,25 +102,22 @@ VOID _app_generate_menu (
 	_In_ ULONG_PTR count,
 	_In_ LPCWSTR format,
 	_In_ ULONG value,
+	_In_ ULONG min_value,
 	_In_ ULONG max_value,
 	_In_ BOOLEAN is_enabled
 )
 {
 	WCHAR buffer[0x40];
-	LONG64 menu_value;
-	ULONG menu_id, menu_items = 0;
+	ULONG menu_value, menu_id, menu_items;
 	BOOLEAN is_checked = FALSE;
 
 	_r_menu_setitemtext (hsubmenu, 0, TRUE, _r_locale_getstring (IDS_TRAY_DISABLE));
 
-	_app_generate_array (integers, count, value, max_value);
+	menu_items = _app_generate_array (integers, count, value, min_value, max_value);
 
-	for (ULONG i = 0; i < count; i++)
+	for (ULONG i = 0; i < menu_items; i++)
 	{
 		menu_value = integers[i];
-
-		if (!menu_value)
-			continue;
 
 		menu_id = (menu_idx + i);
 
@@ -130,14 +128,13 @@ VOID _app_generate_menu (
 		if (!_r_sys_iselevated ())
 			_r_menu_enableitem (hsubmenu, menu_id, FALSE, FALSE);
 
-		if (value == menu_value)
+		if (is_enabled && value == menu_value)
 		{
 			_r_menu_checkitem (hsubmenu, menu_id, menu_id, MF_BYCOMMAND, menu_id);
 
 			is_checked = TRUE;
 		}
 
-		menu_items += 1;
 	}
 
 	if (!is_enabled || !is_checked)
@@ -149,13 +146,22 @@ ULONG _app_getlimitvalue ()
 	return _r_calc_clamp (_r_config_getulong (L"AutoreductValue", DEFAULT_AUTOREDUCT_VAL, NULL), 0, 100);
 }
 
-static VOID _app_commitlimit (
+ULONG _app_getintervalvalue ()
+{
+	return _r_calc_clamp (_r_config_getulong (L"AutoreductIntervalValue", DEFAULT_AUTOREDUCTINTERVAL_VAL, NULL), 1, 1440);
+}
+
+static VOID _app_commitautovalue (
 	_In_ HWND hwnd,
+	_In_ INT edit_id,
 	_In_ BOOLEAN from_spin
 )
 {
-	HWND edit = GetDlgItem (hwnd, IDC_AUTOREDUCTVALUE_CTRL);
-	ULONG saved_value = _app_getlimitvalue ();
+	BOOLEAN is_limit = edit_id == IDC_AUTOREDUCTVALUE_CTRL;
+	HWND edit = GetDlgItem (hwnd, edit_id);
+	ULONG saved_value = is_limit ? _app_getlimitvalue () : _app_getintervalvalue ();
+	ULONG min_value = is_limit ? 0 : 1;
+	ULONG max_value = is_limit ? 100 : 1440;
 	ULONG value;
 	WCHAR text[8] = {0};
 	PWSTR end;
@@ -166,17 +172,17 @@ static VOID _app_commitlimit (
 	GetWindowTextW (edit, text, RTL_NUMBER_OF (text));
 	value = wcstoul (text, &end, 10);
 
-	if (text[0] < L'0' || text[0] > L'9' || *end != UNICODE_NULL || value > 100)
+	if (text[0] < L'0' || text[0] > L'9' || *end != UNICODE_NULL || value < min_value || value > max_value)
 		value = saved_value;
 
 	if (value != saved_value)
-		_r_config_setulong (L"AutoreductValue", value, NULL);
+		_r_config_setulong (is_limit ? L"AutoreductValue" : L"AutoreductIntervalValue", value, NULL);
 
-	_r_updown_setvalue (hwnd, IDC_AUTOREDUCTVALUE, value);
+	_r_updown_setvalue (hwnd, is_limit ? IDC_AUTOREDUCTVALUE : IDC_AUTOREDUCTINTERVALVALUE, value);
 	SendMessageW (edit, EM_SETMODIFY, FALSE, 0);
 }
 
-static LRESULT CALLBACK _app_thresholdeditproc (
+static LRESULT CALLBACK _app_autoeditproc (
 	_In_ HWND hwnd,
 	_In_ UINT msg,
 	_In_ WPARAM wparam,
@@ -190,19 +196,14 @@ static LRESULT CALLBACK _app_thresholdeditproc (
 
 	if (msg == WM_CHAR && wparam == VK_RETURN)
 	{
-		_app_commitlimit (GetParent (hwnd), FALSE);
+		_app_commitautovalue (GetParent (hwnd), GetDlgCtrlID (hwnd), FALSE);
 		return 0;
 	}
 
 	if (msg == WM_NCDESTROY)
-		RemoveWindowSubclass (hwnd, &_app_thresholdeditproc, subclass_id);
+		RemoveWindowSubclass (hwnd, &_app_autoeditproc, subclass_id);
 
 	return DefSubclassProc (hwnd, msg, wparam, lparam);
-}
-
-ULONG _app_getintervalvalue ()
-{
-	return _r_calc_clamp (_r_config_getulong (L"AutoreductIntervalValue", DEFAULT_AUTOREDUCTINTERVAL_VAL, NULL), 1, 1440);
 }
 
 static BOOLEAN _app_isintervaldue ()
@@ -228,6 +229,7 @@ static VOID _app_recordcleanup ()
 {
 	_r_config_setlong64 (L"StatisticLastReduct", _r_unixtime_now (), NULL);
 	interval_clock_ready = QueryUnbiasedInterruptTime (&interval_start) != FALSE;
+	threshold_retry_at = GetTickCount64 () + AUTOREDUCT_COOLDOWN * 1000ULL;
 }
 
 ULONG _app_getdangervalue ()
@@ -285,10 +287,10 @@ FORCEINLINE LPCWSTR _app_getcleanupreason (
 
 NTSTATUS _app_flushvolumecache ()
 {
-	WCHAR volume_name[MAX_PATH];
+	WCHAR volume_name[MAX_PATH], mount_paths[64];
 	HANDLE enumeration, volume;
-	NTSTATUS status = STATUS_SUCCESS, open_status = STATUS_OBJECT_NAME_NOT_FOUND;
-	BOOLEAN opened_volume = FALSE;
+	NTSTATUS status = STATUS_SUCCESS;
+	DWORD mount_length, volume_flags;
 
 	enumeration = FindFirstVolumeW (volume_name, RTL_NUMBER_OF (volume_name));
 
@@ -303,30 +305,40 @@ NTSTATUS _app_flushvolumecache ()
 		if (!length || volume_name[length - 1] != L'\\')
 			continue;
 
+		// Skip volumes without a mount path, such as recovery partitions, and
+		// volumes that report a read-only filesystem.
+		if (!GetVolumePathNamesForVolumeNameW (volume_name, mount_paths, RTL_NUMBER_OF (mount_paths), &mount_length) && GetLastError () != ERROR_MORE_DATA)
+			continue;
+
+		if (mount_length <= 1 || GetDriveTypeW (volume_name) == DRIVE_CDROM)
+			continue;
+
+		if (GetVolumeInformationW (volume_name, NULL, 0, NULL, NULL, &volume_flags, NULL, 0) && (volume_flags & FILE_READ_ONLY_VOLUME))
+			continue;
+
 		volume_name[length - 1] = UNICODE_NULL;
 		volume = CreateFileW (volume_name, FILE_WRITE_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
 
 		if (volume == INVALID_HANDLE_VALUE)
 		{
-			open_status = _r_sys_doserrortontstatus (GetLastError ());
+			if (NT_SUCCESS (status))
+				status = _r_sys_doserrortontstatus (GetLastError ());
 			continue;
 		}
 
-		opened_volume = TRUE;
-
-		if (!FlushFileBuffers (volume))
+		if (!FlushFileBuffers (volume) && NT_SUCCESS (status))
 			status = _r_sys_doserrortontstatus (GetLastError ());
 
 		CloseHandle (volume);
 	}
 	while (FindNextVolumeW (enumeration, volume_name, RTL_NUMBER_OF (volume_name)));
 
-	if (GetLastError () != ERROR_NO_MORE_FILES)
+	if (GetLastError () != ERROR_NO_MORE_FILES && NT_SUCCESS (status))
 		status = _r_sys_doserrortontstatus (GetLastError ());
 
 	FindVolumeClose (enumeration);
 
-	return !NT_SUCCESS (status) || opened_volume ? status : open_status;
+	return status;
 }
 
 static DWORD WINAPI _app_memoryclean_worker (
@@ -494,9 +506,28 @@ static DWORD WINAPI _app_memoryclean_worker (
 	SYSTEM_FILECACHE_INFORMATION sfci = {0};
 	SYSTEM_MEMORY_LIST_COMMAND command;
 	R_MEMORY_INFO mem_info;
+	HANDLE gate;
+	DWORD wait_result;
 	ULONG64 reduct_after, reduct_before;
 	ULONG mask = job->mask;
 	NTSTATUS status;
+
+	gate = CreateMutexW (NULL, FALSE, L"Global\\MemReductCleanup");
+
+	if (!gate)
+	{
+		_app_memoryclean_recorderror (job, L"CreateMutexW", L"Memory cleanup", _r_sys_doserrortontstatus (GetLastError ()));
+		return 0;
+	}
+
+	wait_result = WaitForSingleObject (gate, 0);
+
+	if (wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED)
+	{
+		job->status = wait_result == WAIT_TIMEOUT ? STATUS_DEVICE_BUSY : _r_sys_doserrortontstatus (GetLastError ());
+		CloseHandle (gate);
+		return 0;
+	}
 
 	// difference (before)
 	reduct_before = _app_getmemoryinfo (&mem_info);
@@ -577,6 +608,8 @@ static DWORD WINAPI _app_memoryclean_worker (
 
 	job->released_bytes = (reduct_after < reduct_before) ? (reduct_before - reduct_after) : 0;
 
+	ReleaseMutex (gate);
+	CloseHandle (gate);
 	return 0;
 }
 
@@ -591,7 +624,18 @@ static VOID _app_memoryclean_report (
 	if (!_r_config_getboolean (L"IsNotificationsSound", TRUE, NULL))
 		flags |= NIIF_NOSOUND;
 
-	_app_recordcleanup ();
+	if (job->status != STATUS_DEVICE_BUSY)
+		_app_recordcleanup ();
+
+	if (!NT_SUCCESS (job->status))
+	{
+		if (job->source == SOURCE_CMDLINE)
+			_r_show_errormessage (hwnd, L"Memory cleanup did not complete.", job->status, NULL, ET_NATIVE);
+		else if (job->source != SOURCE_AUTO && hwnd && _r_config_getboolean (L"BalloonCleanResults", TRUE, NULL))
+			_r_tray_popup (hwnd, &GUID_TrayIcon, flags, _r_app_getname (), L"Memory cleanup did not complete.");
+
+		return;
+	}
 
 	_r_format_bytesize64 (buffer_size, RTL_NUMBER_OF (buffer_size), job->released_bytes);
 
@@ -808,7 +852,6 @@ VOID CALLBACK _app_timercallback (
 	R_MEMORY_INFO mem_info;
 	WCHAR buffer[0x80], pagefile_percent[32];
 	HICON hicon = NULL;
-	LONG64 timestamp;
 	ULONG percent;
 	BOOLEAN is_clean = FALSE;
 
@@ -840,14 +883,8 @@ VOID CALLBACK _app_timercallback (
 	{
 		if (_r_config_getboolean (L"AutoreductEnable", FALSE, NULL))
 		{
-			if (mem_info.physical_memory.percent >= _app_getlimitvalue ())
-			{
-				// cooldown prevents cleaning loop when memory usage stays above the limit (issue #191)
-				timestamp = _r_unixtime_now () - _r_config_getlong64 (L"StatisticLastReduct", 0, NULL);
-
-				if (timestamp >= AUTOREDUCT_COOLDOWN)
-					is_clean = TRUE;
-			}
+			if (mem_info.physical_memory.percent >= _app_getlimitvalue () && GetTickCount64 () >= threshold_retry_at)
+				is_clean = TRUE;
 		}
 
 		if (!is_clean && _r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL))
@@ -1114,13 +1151,15 @@ INT_PTR CALLBACK SettingsProc (
 					_r_updown_setvalue (hwnd, IDC_AUTOREDUCTVALUE, _app_getlimitvalue ());
 
 					_r_ctrl_settextlimit (hwnd, IDC_AUTOREDUCTVALUE_CTRL, 3);
-					SetWindowSubclass (GetDlgItem (hwnd, IDC_AUTOREDUCTVALUE_CTRL), &_app_thresholdeditproc, 0, 0);
+					SetWindowSubclass (GetDlgItem (hwnd, IDC_AUTOREDUCTVALUE_CTRL), &_app_autoeditproc, 0, 0);
 
 					_r_button_setcheck (hwnd, IDC_AUTOREDUCTINTERVALENABLE_CHK, _r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL));
 
 					_r_updown_setrange (hwnd, IDC_AUTOREDUCTINTERVALVALUE, 1, 1440);
 
 					_r_updown_setvalue (hwnd, IDC_AUTOREDUCTINTERVALVALUE, _app_getintervalvalue ());
+					_r_ctrl_settextlimit (hwnd, IDC_AUTOREDUCTINTERVALVALUE_CTRL, 4);
+					SetWindowSubclass (GetDlgItem (hwnd, IDC_AUTOREDUCTINTERVALVALUE_CTRL), &_app_autoeditproc, 0, 0);
 
 					_r_button_setcheck (hwnd, IDC_HOTKEY_CLEAN_CHK, _r_config_getboolean (L"HotkeyCleanEnable", FALSE, NULL));
 
@@ -1486,13 +1525,11 @@ INT_PTR CALLBACK SettingsProc (
 
 			if (ctrl_id == IDC_AUTOREDUCTVALUE)
 			{
-				_app_commitlimit (hwnd, TRUE);
+				_app_commitautovalue (hwnd, IDC_AUTOREDUCTVALUE_CTRL, TRUE);
 			}
 			else if (ctrl_id == IDC_AUTOREDUCTINTERVALVALUE)
 			{
-				value = _r_updown_getvalue (hwnd, ctrl_id);
-
-				_r_config_setlong (L"AutoreductIntervalValue", value, NULL);
+				_app_commitautovalue (hwnd, IDC_AUTOREDUCTINTERVALVALUE_CTRL, TRUE);
 			}
 			else if (ctrl_id == IDC_TRAYLEVELWARNING)
 			{
@@ -1529,23 +1566,10 @@ INT_PTR CALLBACK SettingsProc (
 			switch (ctrl_id)
 			{
 				case IDC_AUTOREDUCTVALUE_CTRL:
-				{
-					if (notify_code == EN_KILLFOCUS)
-						_app_commitlimit (hwnd, FALSE);
-
-					break;
-				}
-
 				case IDC_AUTOREDUCTINTERVALVALUE_CTRL:
 				{
-					LONG value;
-
-					if (notify_code == EN_CHANGE)
-					{
-						value = _r_updown_getvalue (hwnd, IDC_AUTOREDUCTINTERVALVALUE);
-
-						_r_config_setlong (L"AutoreductIntervalValue", value, NULL);
-					}
+					if (notify_code == EN_KILLFOCUS)
+						_app_commitautovalue (hwnd, ctrl_id, FALSE);
 
 					break;
 				}
@@ -1910,11 +1934,17 @@ INT_PTR CALLBACK DlgProc (
 	{
 		case WM_INITDIALOG:
 		{
+			LONG64 last_cleanup = _r_config_getlong64 (L"StatisticLastReduct", 0, NULL);
+			LONG64 now = _r_unixtime_now ();
+			LONG64 elapsed = last_cleanup > 0 ? max (now - last_cleanup, 0) : AUTOREDUCT_COOLDOWN;
+
 			_r_app_sethwnd (hwnd); // HACK!!!
 
 			_app_initialize (hwnd);
 
 			interval_clock_ready = QueryUnbiasedInterruptTime (&interval_start) != FALSE;
+			if (elapsed < AUTOREDUCT_COOLDOWN)
+				threshold_retry_at = GetTickCount64 () + (AUTOREDUCT_COOLDOWN - elapsed) * 1000ULL;
 			SetTimer (hwnd, UID, TIMER, &_app_timercallback);
 
 			break;
@@ -2198,7 +2228,6 @@ INT_PTR CALLBACK DlgProc (
 				case WM_LBUTTONDOWN:
 				case WM_MBUTTONDOWN:
 				{
-					R_STRINGREF taskmgr_sr = PR_STRINGREF_INIT (L"taskmgr.exe");
 					LONG action;
 
 					if (LOWORD (lparam) == WM_MBUTTONDOWN)
@@ -2220,7 +2249,10 @@ INT_PTR CALLBACK DlgProc (
 
 						case 2:
 						{
-							_r_sys_createprocess (taskmgr_sr.buffer, NULL, NULL, FALSE);
+							PR_STRING path = _r_obj_concatstrings (2, _r_sys_getsystemdirectory ()->buffer, L"\\taskmgr.exe");
+
+							_r_sys_createprocess (path->buffer, NULL, NULL, FALSE);
+							_r_obj_dereference (path);
 							break;
 						}
 
@@ -2322,7 +2354,8 @@ INT_PTR CALLBACK DlgProc (
 							RTL_NUMBER_OF (limits_arr),
 							L"%" TEXT (PR_ULONG) L"%%",
 							_app_getlimitvalue (),
-							99,
+							0,
+							100,
 							_r_config_getboolean (L"AutoreductEnable", FALSE, NULL)
 						);
 					}
@@ -2335,8 +2368,9 @@ INT_PTR CALLBACK DlgProc (
 							IDX_TRAY_POPUP_2,
 							intervals_arr,
 							RTL_NUMBER_OF (intervals_arr),
-							L"%" TEXT (PR_LONG64) L" min.",
+							L"%" TEXT (PR_ULONG) L" min.",
 							_app_getintervalvalue (),
+							1,
 							1440,
 							_r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL)
 						);
@@ -2765,7 +2799,7 @@ BOOLEAN NTAPI _app_parseargs (
 
 			_app_initialize (NULL);
 
-			_app_memoryclean (NULL, SOURCE_CMDLINE, mask);
+			cmdline_exit_code = (INT)_app_memoryclean (NULL, SOURCE_CMDLINE, mask);
 
 			return TRUE;
 		}
@@ -2789,6 +2823,7 @@ BOOLEAN NTAPI _app_parseargs (
 				L"Quiet mode requires elevation and returns 0 on success or a Windows error code on failure."
 			);
 
+			cmdline_exit_code = ERROR_SUCCESS;
 			return TRUE;
 		}
 	}
