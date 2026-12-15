@@ -1,0 +1,155 @@
+diff --git a/src/rapp.c b/src/rapp.c
+index b5bcebe..0a2e1b2 100644
+--- a/src/rapp.c
++++ b/src/rapp.c
+@@ -2068,18 +2068,26 @@ LPWSTR _r_locale_getstring (
+ }
+ 
+ static LONG64 _r_locale_readversion (
+-	_In_ LPCWSTR path
++	_In_ LPCWSTR path,
++	_Out_opt_ LPCWSTR *version_section
+ )
+ {
+ 	WCHAR timestamp_string[64];
+ 	R_STRINGREF string;
++	LPCWSTR section = L"Russian";
+ 	ULONG length;
+ 
+ 	// HACK!!! Use "Russian" section and default timestamp key (000) for compatibility with old releases...
+-	length = GetPrivateProfileStringW (L"Russian", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
++	length = GetPrivateProfileStringW (section, L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
+ 
+ 	if (!length)
+-		length = GetPrivateProfileStringW (L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
++	{
++		section = L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439";
++		length = GetPrivateProfileStringW (section, L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path);
++	}
++
++	if (version_section)
++		*version_section = length ? section : NULL;
+ 
+ 	if (!length)
+ 		return 0;
+@@ -2091,7 +2099,7 @@ static LONG64 _r_locale_readversion (
+ 
+ LONG64 _r_locale_getversion ()
+ {
+-	return _r_locale_readversion (_r_app_getlocalepath ()->buffer);
++	return _r_locale_readversion (_r_app_getlocalepath ()->buffer, NULL);
+ }
+ 
+ //
+@@ -2216,6 +2224,8 @@ static NTSTATUS _r_update_replacefile (
+ {
+ 	PR_STRING directory;
+ 	WCHAR staged_path[MAX_PATH];
++	WCHAR translation_key[16], translation[128];
++	LPCWSTR section;
+ 	LONG64 expected_version;
+ 	NTSTATUS status = STATUS_SUCCESS;
+ 
+@@ -2237,10 +2247,13 @@ static NTSTATUS _r_update_replacefile (
+ 	if (!NT_SUCCESS (status))
+ 		return status;
+ 
++	_r_str_printf (translation_key, RTL_NUMBER_OF (translation_key), L"%03u", IDS_CLEAN);
++
+ 	// Stage on the destination volume so that replacement is a single rename.
+ 	if (!CopyFileW (component->cache_path->buffer, staged_path, FALSE))
+ 		status = _r_sys_doserrortontstatus (GetLastError ());
+-	else if (_r_locale_readversion (staged_path) != expected_version)
++	else if (_r_locale_readversion (staged_path, &section) != expected_version || !section ||
++		!GetPrivateProfileStringW (section, translation_key, NULL, translation, RTL_NUMBER_OF (translation), staged_path))
+ 		status = STATUS_INVALID_IMAGE_FORMAT;
+ 	else if (!MoveFileExW (staged_path, component->target_path->buffer, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+ 		status = _r_sys_doserrortontstatus (GetLastError ());
+diff --git a/src/routine.c b/src/routine.c
+index 5da5864..77f3b78 100644
+--- a/src/routine.c
++++ b/src/routine.c
+@@ -14109,9 +14109,6 @@ HINTERNET _r_inet_createsession (
+ 	if (_r_sys_isosversiongreaterorequal (WINDOWS_8_1))
+ 	{
+ 		protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+-
+-		// enable compression feature
+-		WinHttpSetOption (hsession, WINHTTP_OPTION_DECOMPRESSION, &(ULONG){WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE}, sizeof (ULONG));
+ 	}
+ 	else
+ 	{
+@@ -14190,7 +14187,8 @@ ULONG _r_inet_openurl (
+ 
+ 	do
+ 	{
+-		is_valid = WinHttpSendRequest (hrequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH, 0);
++		// Compare received bytes with Content-Length without decompression.
++		is_valid = WinHttpSendRequest (hrequest, L"Accept-Encoding: identity\r\n", (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, WINHTTP_IGNORE_REQUEST_TOTAL_LENGTH, 0);
+ 
+ 		if (!is_valid)
+ 		{
+@@ -14393,6 +14391,7 @@ NTSTATUS _r_inet_begindownload (
+ 	ULONG total_readed = 0;
+ 	ULONG total_length;
+ 	ULONG readed_length;
++	DWORD written_length;
+ 	NTSTATUS status;
+ 
+ 	status = _r_inet_openurl (hsession, url, &hconnect, &hrequest, &total_length);
+@@ -14400,6 +14399,13 @@ NTSTATUS _r_inet_begindownload (
+ 	if (status != ERROR_SUCCESS)
+ 		return status;
+ 
++	if (download_info->is_savetofile && !total_length)
++	{
++		_r_inet_close (hrequest);
++		_r_inet_close (hconnect);
++		return ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
++	}
++
+ 	if (!download_info->is_savetofile)
+ 		_r_obj_initializestringbuilder (&sb, PR_SIZE_BUFFER);
+ 
+@@ -14416,12 +14422,20 @@ NTSTATUS _r_inet_begindownload (
+ 
+ 		if (!readed_length)
+ 		{
+-			if (!total_readed)
++			if (total_length && total_readed != total_length)
++				status = ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
++			else if (!total_readed)
+ 				status = STATUS_END_OF_FILE;
+ 
+ 			break;
+ 		}
+ 
++		if (readed_length > (total_length ? total_length : ULONG_MAX) - total_readed)
++		{
++			status = ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
++			break;
++		}
++
+ 		total_readed += readed_length;
+ 		_r_sys_setthreadexecutionstate (ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED | ES_CONTINUOUS);
+ 
+@@ -14429,10 +14443,17 @@ NTSTATUS _r_inet_begindownload (
+ 
+ 		if (download_info->is_savetofile)
+ 		{
+-			status = _r_fs_writefile (download_info->hfile, content_bytes->buffer, readed_length);
++			if (!WriteFile (download_info->hfile, content_bytes->buffer, readed_length, &written_length, NULL))
++			{
++				status = NtLastError ();
++				break;
++			}
+ 
+-			if (!NT_SUCCESS (status))
++			if (written_length != readed_length)
++			{
++				status = ERROR_WRITE_FAULT;
+ 				break;
++			}
+ 		}
+ 		else
+ 		{
