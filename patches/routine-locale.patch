@@ -1,6 +1,6 @@
 --- a/src/rapp.c
 +++ b/src/rapp.c
-@@ -1643,45 +1643,165 @@
+@@ -1643,45 +1643,181 @@
  // Localization
  //
  
@@ -18,8 +18,8 @@
 +	{L"Arabic", L"\u0627\u0644\u0631\u0628\u064A\u0629", L"ar"},
 +	{L"Bulgarian", L"\u0411\u044A\u043B\u0433\u0430\u0440\u0441\u043A\u0438", L"bg"},
 +	{L"Catalan", L"Catal\u00E0", L"ca"},
-+	{L"Chinese (Traditional)", L"\u4E2D\u6587\uFF08\u7E41\u9AD4\uFF09", L"zh-Hant", L"\u4E2D\u6587(\u7E41\u9AD4)"},
-+	{L"Chinese (Simplified)", L"\u4E2D\u6587\uFF08\u7B80\u4F53\uFF09", L"zh", L"\u4E2D\u6587(\u7B80\u4F53)"},
++	{L"Chinese (Traditional)", L"\u4E2D\u6587\uFF08\u7E41\u9AD4\uFF09", NULL, L"\u4E2D\u6587(\u7E41\u9AD4)"},
++	{L"Chinese (Simplified)", L"\u4E2D\u6587\uFF08\u7B80\u4F53\uFF09", NULL, L"\u4E2D\u6587(\u7B80\u4F53)"},
 +	{L"Czech", L"\u010Ce\u0161tina", L"cs"},
 +	{L"Dutch", L"Nederlands", L"nl"},
 +	{L"French", L"Fran\u00E7ais", L"fr"},
@@ -94,19 +94,35 @@
 +	return name;
 +}
 +
-+static LPCWSTR _r_locale_getsystemid ()
++static LPCWSTR _r_locale_getsystemid (
++	_In_ LANGID language
++)
 +{
 +	WCHAR locale[LOCALE_NAME_MAX_LENGTH];
-+	LCID lcid = MAKELCID (GetUserDefaultUILanguage (), SORT_DEFAULT);
++	LCID lcid = MAKELCID (language, SORT_DEFAULT);
 +	SIZE_T length;
++
++	if (PRIMARYLANGID (language) == LANG_CHINESE)
++	{
++		switch (language)
++		{
++			case LANG_CHINESE_TRADITIONAL:
++			case MAKELANGID (LANG_CHINESE, SUBLANG_CHINESE_TRADITIONAL):
++			case MAKELANGID (LANG_CHINESE, SUBLANG_CHINESE_HONGKONG):
++			case MAKELANGID (LANG_CHINESE, SUBLANG_CHINESE_MACAU):
++				return L"Chinese (Traditional)";
++			default:
++				return L"Chinese (Simplified)";
++		}
++	}
 +
 +	if (LCIDToLocaleName (lcid, locale, RTL_NUMBER_OF (locale), 0))
 +	{
-+		if (_wcsicmp (locale, L"zh-TW") == 0 || _wcsicmp (locale, L"zh-HK") == 0 || _wcsicmp (locale, L"zh-MO") == 0)
-+			return L"Chinese (Traditional)";
-+
 +		for (ULONG i = 0; i < RTL_NUMBER_OF (locale_names_map); i++)
 +		{
++			if (!locale_names_map[i].locale)
++				continue;
++
 +			length = wcslen (locale_names_map[i].locale);
 +
 +			if (_wcsnicmp (locale, locale_names_map[i].locale, length) == 0 && (locale[length] == UNICODE_NULL || locale[length] == L'-'))
@@ -151,7 +167,7 @@
 -		_r_obj_swapreference (&app_global.locale.current_name, app_global.locale.default_name);
 -	}
 -
-+	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid ();
++	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid (GetUserDefaultUILanguage ());
  	language_path = _r_app_getlocalepath ();
  
  	locale_names = _r_obj_createlist (4, &_r_obj_dereference);
@@ -185,7 +201,7 @@
  }
  
  VOID _r_locale_apply (
-@@ -1691,6 +1811,7 @@
+@@ -1691,6 +1827,7 @@
  )
  {
  	PR_STRING locale_name;
@@ -193,7 +209,7 @@
  	ULONG_PTR locale_index;
  	HWND hwindow;
  	INT item_id;
-@@ -1712,18 +1833,24 @@
+@@ -1712,18 +1849,24 @@
  		locale_index = _r_combobox_getitemlparam (hwnd, ctrl_id, item_id);
  	}
  
@@ -227,7 +243,7 @@
  
  	// refresh main window
  	hwindow = _r_app_gethwnd ();
-@@ -1749,6 +1876,8 @@
+@@ -1749,6 +1892,8 @@
  )
  {
  	PR_STRING locale_name;
@@ -236,7 +252,7 @@
  	HMENU hsubmenu = NULL;
  	ULONG_PTR locale_count;
  	UINT index;
-@@ -1809,20 +1938,22 @@
+@@ -1809,20 +1954,22 @@
  		if (!locale_name)
  			continue;
  
@@ -261,7 +277,7 @@
  
  			if (is_current)
  				_r_combobox_setcurrentitem (hwnd, ctrl_id, index);
-@@ -1958,6 +2089,9 @@
+@@ -1958,6 +2105,9 @@
  
  	// HACK!!! Use "Russian" section and default timestamp key (000) for compatibility with old releases...
  	length = GetPrivateProfileStringW (L"Russian", L"000", NULL, timestamp_string, RTL_NUMBER_OF (timestamp_string), path->buffer);

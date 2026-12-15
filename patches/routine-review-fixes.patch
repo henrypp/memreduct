@@ -118,7 +118,7 @@ index 8cee4a8..f5aa7ff 100644
 @@ -1772,17 +1751,28 @@ VOID _r_locale_initialize ()
  
  	language_name = _r_config_getstring (L"Language", NULL);
- 	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid ();
+ 	language_id = language_name ? _r_locale_getsavedid (language_name->buffer) : _r_locale_getsystemid (GetUserDefaultUILanguage ());
 -	language_path = _r_app_getlocalepath ();
 +	_r_queuedlock_acquireexclusive (&app_global.locale.lock);
  
