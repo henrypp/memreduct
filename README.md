@@ -59,7 +59,7 @@ statistic; the usage-based automatic cleanup threshold still uses physical RAM.
 Install Visual Studio 2026 or its Build Tools with **Desktop development with
 C++**. Place the public [Routine SDK at `f768aea`](https://github.com/henrypp/routine/tree/f768aeaaf69b63819fe0500ed64f456b60ba02f7)
 in a sibling directory named `routine`. From this repository, run
-`git -C ../routine apply --ignore-space-change ../memreduct/patches/routine-locale.patch ../memreduct/patches/routine-pagefile.patch ../memreduct/patches/routine-review-fixes.patch`
+`git -C ../routine apply --ignore-space-change ../memreduct/patches/routine-locale.patch ../memreduct/patches/routine-pagefile.patch ../memreduct/patches/routine-review-fixes.patch ../memreduct/patches/routine-download-validation.patch`
 (adjust `../memreduct` if your checkout has a different name).
 From a Developer Command Prompt, run
 `msbuild memreduct.sln /p:Configuration=Release /p:Platform=x64`.
@@ -69,8 +69,10 @@ next to the executable to enable translations.
 ### Updates
 
 The update checker opens the official GitHub release page for application
-updates. It does not execute downloaded installers. Language pack updates
-are applied after restarting Mem Reduct.
+updates. It does not execute downloaded installers. A language pack replaces
+the current pack only if the download matches the server's `Content-Length`
+and contains the expected version and a translation entry. Updated
+translations take effect after restarting Mem Reduct.
 
 ### Donate:
 - [Bitcoin](https://www.blockchain.com/btc/address/1LrRTXPsvHcQWCNZotA9RcwjsGcRghG96c) (BTC)
