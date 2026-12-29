@@ -135,6 +135,33 @@ ULONG _app_getintervalvalue ()
 	return _r_calc_clamp (_r_config_getulong (L"AutoreductIntervalValue", DEFAULT_AUTOREDUCTINTERVAL_VAL, NULL), 1, 1440);
 }
 
+static ULONGLONG autoreduct_interval_start;
+static BOOLEAN autoreduct_interval_ready;
+
+static VOID _app_resetautoreductinterval ()
+{
+	autoreduct_interval_ready = QueryUnbiasedInterruptTime (&autoreduct_interval_start) != FALSE;
+}
+
+static BOOLEAN _app_isautoreductintervaldue ()
+{
+	const ULONGLONG ticks_per_minute = 60ULL * 10000000ULL;
+	ULONGLONG awake_time;
+
+	// Unbiased interrupt time excludes sleep and hibernation.
+	if (!QueryUnbiasedInterruptTime (&awake_time))
+		return FALSE;
+
+	if (!autoreduct_interval_ready || awake_time < autoreduct_interval_start)
+	{
+		autoreduct_interval_start = awake_time;
+		autoreduct_interval_ready = TRUE;
+		return FALSE;
+	}
+
+	return (awake_time - autoreduct_interval_start) >= (_app_getintervalvalue () * ticks_per_minute);
+}
+
 ULONG _app_getdangervalue ()
 {
 	return _r_calc_clamp (_r_config_getulong (L"TrayLevelDanger", DEFAULT_DANGER_LEVEL, NULL), 0, 100);
@@ -474,6 +501,7 @@ VOID _app_memoryclean (
 
 	// time of last cleaning
 	_r_config_setlong64 (L"StatisticLastReduct", _r_unixtime_now (), NULL);
+	_app_resetautoreductinterval ();
 
 	_r_format_bytesize64 (buffer_cleaned_result, RTL_NUMBER_OF (buffer_cleaned_result), reduct_after);
 
@@ -686,12 +714,7 @@ VOID CALLBACK _app_timercallback (
 		}
 
 		if (!is_clean && _r_config_getboolean (L"AutoreductIntervalEnable", FALSE, NULL))
-		{
-			timestamp = _r_unixtime_now () - _r_config_getlong64 (L"StatisticLastReduct", 0, NULL);
-
-			if (timestamp >= (_app_getintervalvalue () * 60))
-				is_clean = TRUE;
-		}
+			is_clean = _app_isautoreductintervaldue ();
 
 		if (is_clean)
 			_app_memoryclean (hwnd, SOURCE_AUTO, 0);
@@ -1754,6 +1777,7 @@ INT_PTR CALLBACK DlgProc (
 			_r_app_sethwnd (hwnd); // HACK!!!
 
 			_app_initialize (hwnd);
+			_app_resetautoreductinterval ();
 
 			_r_sys_settimer (hwnd, UID, TIMER, &_app_timercallback);
 
