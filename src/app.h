@@ -1,5 +1,5 @@
 // Mem Reduct
-// Copyright (c) 2011-2026 Henry++
+// Copyright (c) 2011-2027 Henry++
 
 #pragma once
 
@@ -8,4 +8,4 @@
 #define APP_VERSION L"3.5.3"
 #define APP_VERSION_RES 3,5,3,0
 #define APP_AUTHOR L"Henry++"
-#define APP_COPYRIGHT L"(c) 2011-2026 " APP_AUTHOR L". All Rights Reversed."
+#define APP_COPYRIGHT L"(c) 2011-2027 " APP_AUTHOR L". All Rights Reversed."

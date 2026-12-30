@@ -15,4 +15,4 @@ To activate portable mode, create "memreduct.ini" in application folder, or move
 Website: https://github.com/henrypp
 Support: sforce5@mail.ru
 
-(c) 2011-2026 Henry++
+(c) 2011-2027 Henry++

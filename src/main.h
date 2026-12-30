@@ -1,5 +1,5 @@
 // Mem Reduct
-// Copyright (c) 2011-2026 Henry++
+// Copyright (c) 2011-2027 Henry++
 
 #pragma once
 
