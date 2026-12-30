@@ -1,5 +1,5 @@
 // Mem Reduct
-// Copyright (c) 2011-2026 Henry++
+// Copyright (c) 2011-2027 Henry++
 
 #include "routine.h"
 
@@ -9,6 +9,9 @@
 #include "resource.h"
 
 STATIC_DATA config = {0};
+
+static ULONG64 autoreduct_interval_start;
+static BOOLEAN autoreduct_interval_ready;
 
 ULONG limits_arr[13] = {0};
 ULONG intervals_arr[13] = {0};
@@ -135,9 +138,6 @@ ULONG _app_getintervalvalue ()
 	return _r_calc_clamp (_r_config_getulong (L"AutoreductIntervalValue", DEFAULT_AUTOREDUCTINTERVAL_VAL, NULL), 1, 1440);
 }
 
-static ULONGLONG autoreduct_interval_start;
-static BOOLEAN autoreduct_interval_ready;
-
 static VOID _app_resetautoreductinterval ()
 {
 	autoreduct_interval_ready = QueryUnbiasedInterruptTime (&autoreduct_interval_start) != FALSE;
@@ -145,8 +145,8 @@ static VOID _app_resetautoreductinterval ()
 
 static BOOLEAN _app_isautoreductintervaldue ()
 {
-	const ULONGLONG ticks_per_minute = 60ULL * 10000000ULL;
-	ULONGLONG awake_time;
+	const ULONG64 ticks_per_minute = 60ULL * 10000000ULL;
+	ULONG64 awake_time;
 
 	// Unbiased interrupt time excludes sleep and hibernation.
 	if (!QueryUnbiasedInterruptTime (&awake_time))
@@ -156,6 +156,7 @@ static BOOLEAN _app_isautoreductintervaldue ()
 	{
 		autoreduct_interval_start = awake_time;
 		autoreduct_interval_ready = TRUE;
+
 		return FALSE;
 	}
 
